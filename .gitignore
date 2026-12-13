@@ -1,0 +1,25 @@
+.env
+.env.local
+.env.production
+*.pem 
+client_secret*.json
+
+node_modules/
+.next/, out/
+dist/
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+.DS_Store
+Thumbs.db
+.vscode/
+.pytest_cache/
+.coverage
+playwright-report/
+test-results/
+
+postgres_data/
+*.log
+*.sqlite3
