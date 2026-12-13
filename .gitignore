@@ -5,7 +5,8 @@
 client_secret*.json
 
 node_modules/
-.next/, out/
+.next/
+out/
 dist/
 .venv/
 venv/
