@@ -1,12 +1,12 @@
 # REST API & Frontend UI Specification
 
 > **Project:** AI-Powered Email Management Assistant  
-> **Backend Base Path:** `/api/v1` (FastAPI + Pydantic v2)  
+> **Backend Base Path:** `/api/v1` (Node.js + Express + TypeScript + Zod)  
 > **Frontend Framework:** Next.js App Router (TypeScript) + Tailwind CSS + `shadcn/ui` + Zustand + TanStack Query + Recharts
 
 ---
 
-## Part A: FastAPI REST API Specification
+## Part A: Express REST API Specification
 
 ### Common Conventions
 - **Authentication:** Bearer JWT (`Authorization: Bearer <access_token>`) on all protected routes; HTTP-only refresh cookie or `/auth/refresh` endpoint for rotation.
@@ -37,7 +37,7 @@
 | Method | Endpoint | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/health` | Public | Verifies API liveness, PostgreSQL connectivity, and Redis ping |
-| `GET` | `/jobs/{task_id}` | JWT | Returns Celery background task state (`PENDING`, `STARTED`, `SUCCESS`, `FAILURE`) and progress |
+| `GET` | `/jobs/{task_id}` | JWT | Returns BullMQ background job state (`waiting`, `active`, `completed`, `failed`) and progress |
 
 ---
 
@@ -58,7 +58,7 @@
 | `GET` | `/gmail/oauth/url` | JWT | — | Generates Google OAuth 2.0 URL with Redis-backed `state` (`{ auth_url }`) |
 | `GET` | `/gmail/oauth/callback` | State | `?code=...&state=...` | Exchanges code, encrypts tokens, upserts `ConnectedAccounts`, triggers initial sync, redirects to frontend |
 | `GET` | `/gmail/status` | JWT | — | Returns `{ connected, google_account_email, sync_status, last_synced_at, total_synced }` |
-| `POST` | `/gmail/sync` | JWT | `{ mode?: "incremental" \| "initial" }` | Enqueues `sync_mailbox_task`, returns `{ job_id, status: "queued" }` (`202`) |
+| `POST` | `/gmail/sync` | JWT | `{ mode?: "incremental" \| "initial" }` | Enqueues `syncMailbox` BullMQ job, returns `{ job_id, status: "queued" }` (`202`) |
 | `POST` | `/gmail/disconnect` | JWT | `{ wipe_synced_data?: boolean }` | Revokes Google token (best-effort), deletes `ConnectedAccounts` row (`200`) |
 | `POST` | `/gmail/webhook` | Pub/Sub | Google Cloud Pub/Sub push payload | *(Optional)* Decodes `emailAddress` + `historyId`, verifies token, queues incremental sync (`204`) |
 
@@ -224,7 +224,7 @@ DashboardLayout
 - **TanStack Query (Server State):**
   - Query keys: `['emails', filters]`, `['email', emailId]`, `['categories']`, `['summary', scope, id]`, `['tasks', filters]`, `['reminders']`, `['analytics', range]`, `['gmail-status']`.
   - Mutations automatically invalidate dependent keys (e.g., `useTrashCleanupMutation` invalidates `['emails']`, `['categories']`, and `['analytics']`).
-  - Active sync jobs poll `['job', jobId]` every 2 seconds until `SUCCESS`/`FAILURE`, then invalidate `['emails']` and `['categories']`.
+  - Active sync jobs poll `['job', jobId]` every 2 seconds until `completed`/`failed`, then invalidate `['emails']` and `['categories']`.
 - **Zustand (Client UI State):**
   - `authStore`: in-memory access token, user summary, logout action.
   - `uiStore`: active `selectedEmailId`, `activeCategoryFilter`, `priorityFilter`, `sidebarCollapsed`, `summaryScope` (`single` | `thread`).

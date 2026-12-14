@@ -1,7 +1,7 @@
 # Security, Testing & Deployment Runbook
 
 > **Project:** AI-Powered Email Management Assistant  
-> **Scope:** Security architecture (Section 10 compliance), Pytest/Playwright/Postman testing strategy, Docker local development setup, GitHub Actions CI/CD, and cloud production deployment (Vercel · Render · Neon · Upstash).
+> **Scope:** Security architecture (Section 10 compliance), Vitest/Supertest/Playwright/Postman testing strategy, Docker local development setup, GitHub Actions CI/CD, and cloud production deployment (Vercel · Render · Neon · Upstash).
 
 ---
 
@@ -12,42 +12,42 @@ Because the application accesses private email accounts via Google OAuth 2.0, se
 | Control Area | Implementation Detail | Verification Test |
 |---|---|---|
 | **Google OAuth 2.0 & Least-Privilege Scopes** | Request only `openid`, `email`, `profile`, `gmail.readonly`, `gmail.modify`, `gmail.compose`. Never request `https://mail.google.com/` (permanent delete). Validate Redis-backed `state` nonce on callback to block CSRF. | OAuth callback test rejects missing/expired `state` (`400`) |
-| **OAuth Token Encryption at Rest** | Encrypt `access_token` and `refresh_token` using `cryptography.fernet.Fernet` (`TOKEN_ENCRYPTION_KEY`) before writing to `connected_accounts`. Support key rotation via `MultiFernet`. | DB inspection shows ciphertext `gAAAAAB...`, never raw `ya29.`/`1//` tokens |
-| **App Authentication & Session Security** | Hash user passwords with Argon2id (`pwdlib` / `passlib[argon2]`). Issue short-lived JWT access tokens (15–30 min) + `HttpOnly; Secure; SameSite=Lax` refresh cookies. | Protected endpoints return `401` on expired/tampered JWT |
-| **Per-User Authorization (IDOR Prevention)** | Every SQL query (`emails`, `categories`, `tasks`, `ai_replies`, `summaries`, `cleanup`) joins `connected_accounts` or filters strictly by `user_id == current_user.user_id`. | User B attempting `GET /emails/{user_a_email_id}` receives `404`/`403` |
-| **Transport & Web Hardening** | Enforce HTTPS in production; configure strict `CORSMiddleware` allowlist (`FRONTEND_URL` only); attach `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`. | Security headers check in CI / smoke test |
-| **HTML & XSS Sanitization** | Sanitize all `body_html` server-side (strip `<script>`, `<iframe>`, `<object>`, `on*` event handlers, `javascript:` URIs) and render inside an isolated/sandboxed container in React. | XSS payload `<img src=x onerror=alert(1)>` stripped before storage & render |
-| **Prompt-Injection Defense** | Wrap email fields in `<untrusted_email_content>` delimiters, instruct Gemini never to follow embedded commands, validate outputs via Pydantic, and never give LLM direct send/delete capabilities. | Adversarial email test cannot alter reply recipient or trigger send/trash |
-| **Mandatory Confirmation Gates** | `POST /replies/{id}/send` and `POST /emails/send` require `confirmed=true`. `POST /cleanup/trash` requires `confirmed=true` and only moves to Gmail `TRASH` (recoverable 30 days, never `messages.delete`). | Pytest verifies `confirmed=false` returns `400`; Gmail `delete` never called |
-| **Input Validation & Rate Limiting** | Strict Pydantic v2 validation on all inputs (max query length, UUID types, bounds). Apply Redis-backed rate limiting (e.g., `slowapi`: 10/min on `/auth/*`, 20/min on AI generation). | Burst test triggers `429 Too Many Requests` |
+| **OAuth Token Encryption at Rest** | Encrypt `access_token` and `refresh_token` using Node `crypto` AES-256-GCM (`TOKEN_ENCRYPTION_KEY`) with random 12-byte IV & auth tag (`iv:tag:ciphertext`) before writing to `connected_accounts`. | DB inspection shows encrypted `iv:tag:ciphertext`, never raw `ya29.`/`1//` tokens |
+| **App Authentication & Session Security** | Hash user passwords with Argon2id (`argon2`). Issue short-lived JWT access tokens (`jsonwebtoken`, 15–30 min) + `HttpOnly; Secure; SameSite=Lax` refresh cookies. | Protected endpoints return `401` on expired/tampered JWT |
+| **Per-User Authorization (IDOR Prevention)** | Every Prisma/SQL query (`emails`, `categories`, `tasks`, `ai_replies`, `summaries`, `cleanup`) joins `connected_accounts` or filters strictly by `user_id == req.user.userId`. | User B attempting `GET /emails/{user_a_email_id}` receives `404`/`403` |
+| **Transport & Web Hardening** | Enforce HTTPS in production; configure strict `cors` allowlist (`FRONTEND_URL` only); attach `helmet` security headers (`nosniff`, `DENY`, `Referrer-Policy`). | Security headers check in CI / smoke test |
+| **HTML & XSS Sanitization** | Sanitize all `body_html` server-side via `sanitize-html` (strip `<script>`, `<iframe>`, `<object>`, `on*` event handlers, `javascript:` URIs) and render inside an isolated container in React. | XSS payload `<img src=x onerror=alert(1)>` stripped before storage & render |
+| **Prompt-Injection Defense** | Wrap email fields in `<untrusted_email_content>` delimiters, instruct Gemini never to follow embedded commands, validate outputs via Zod, and never give LLM direct send/delete capabilities. | Adversarial email test cannot alter reply recipient or trigger send/trash |
+| **Mandatory Confirmation Gates** | `POST /replies/{id}/send` and `POST /emails/send` require `confirmed=true`. `POST /cleanup/trash` requires `confirmed=true` and only moves to Gmail `TRASH` (recoverable 30 days, never `messages.delete`). | Vitest verifies `confirmed=false` returns `400`; Gmail `delete` never called |
+| **Input Validation & Rate Limiting** | Strict Zod validation on all inputs (max query length, UUID types, bounds). Apply Redis-backed rate limiting (`express-rate-limit` + `rate-limit-redis`: 10/min on `/auth/*`, 20/min on AI generation). | Burst test triggers `429 Too Many Requests` |
 | **Safe Logging (No Secret/PII Leaks)** | Configure structured JSON logging with explicit redaction filters; never log Authorization headers, OAuth tokens, passwords, or email subjects/bodies. | Log scan confirms zero `Bearer`, `ya29.`, or email body strings |
 
 ---
 
-## 2. Testing Strategy (Pytest, Playwright, Postman & ESLint)
+## 2. Testing Strategy (Vitest, Supertest, Playwright, Postman & ESLint)
 
-### 2.1 Backend Testing (`Pytest`)
+### 2.1 Backend Testing (`Vitest` + `Supertest`)
 Organize `backend/tests/` cleanly:
 ```text
 backend/tests/
-├── conftest.py                  # Test DB fixtures (transaction rollback), test user, JWT headers
+├── setup.ts                     # Test DB hooks, test user factory, JWT helper
 ├── unit/
-│   ├── test_security.py         # Argon2 hashing, JWT expiry, Fernet encrypt/decrypt roundtrip
-│   ├── test_email_parser.py     # MIME multipart decoding, base64url, HTML XSS stripping
-│   ├── test_prompt_sanitizer.py # Delimiter escaping & zero-width char stripping
-│   └── test_date_parsing.py     # Relative deadline normalization
+│   ├── encryption.test.ts       # Argon2 hashing, JWT expiry, AES-256-GCM encrypt/decrypt roundtrip
+│   ├── emailParser.test.ts      # MIME multipart decoding, base64url, HTML XSS stripping
+│   ├── promptSanitizer.test.ts  # Delimiter escaping & zero-width char stripping
+│   └── dateParsing.test.ts      # Relative deadline normalization
 ├── integration/
-│   ├── test_auth_api.py         # Register (seeds 8 categories), login, refresh, /me
-│   ├── test_gmail_sync.py       # Mocked Gmail API initial sync, incremental historyId, 404 fallback, token refresh
-│   ├── test_categories_api.py   # Custom category CRUD, system delete block, manual override lock
-│   ├── test_ai_workflows.py     # Mocked Gemini: classify, summarize cache hit/miss, reply confirmation gate, task extract
-│   ├── test_search_cleanup.py   # pgvector retrieval order, NL cleanup parser, Trash confirmation gate
-│   └── test_analytics_api.py    # KPI & rollup reconciliation against inserted test emails
+│   ├── auth.test.ts             # Register (seeds 8 categories), login, refresh, /me
+│   ├── gmailSync.test.ts        # Mocked googleapis initial sync, historyId sync, 404 fallback, token refresh
+│   ├── categories.test.ts       # Custom category CRUD, system delete block, manual override lock
+│   ├── aiWorkflows.test.ts      # Mocked Gemini: classify, summarize cache hit/miss, reply confirmation gate, task extract
+│   ├── searchCleanup.test.ts    # pgvector retrieval order, NL cleanup parser, Trash confirmation gate
+│   └── analytics.test.ts        # KPI & rollup reconciliation against inserted test emails
 └── fixtures/
     └── eval_emails.json         # Labeled test dataset for AI accuracy & RAG recall evaluation
 ```
 
-**Target Coverage:** `pytest --cov=app --cov-report=term-missing` ≥ 80% on `app/services` and `app/api`.
+**Target Coverage:** `npm run test:coverage` (`vitest run --coverage`) ≥ 80% on `src/services` and `src/routes`.
 
 ### 2.2 Frontend & End-to-End Testing (`ESLint` + `Playwright`)
 - **Static Checks:** `npm run lint` (ESLint) + `npx tsc --noEmit` + `npm run build`.
@@ -71,10 +71,9 @@ Maintain an exported Postman Collection (`docs/postman_collection.json` or repo 
 Services orchestrated for one-command local startup:
 1. **`postgres`:** Image `pgvector/pgvector:pg16`, port `5432`, persistent volume `pgdata`, healthcheck `pg_isready`.
 2. **`redis`:** Image `redis:7-alpine`, port `6379`, healthcheck `redis-cli ping`.
-3. **`backend`:** Builds `./backend/Dockerfile`, runs `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload`, depends on healthy `postgres` and `redis`.
-4. **`celery_worker`:** Same image as `backend`, command `celery -A app.workers.celery_app worker -Q sync_queue,ai_queue,maintenance_queue --loglevel=info --concurrency=2`.
-5. **`celery_beat`:** Same image as `backend`, command `celery -A app.workers.celery_app beat --loglevel=info`.
-6. **`frontend`:** Builds `./frontend/Dockerfile`, port `3000`, `NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1`.
+3. **`backend`:** Builds `./backend/Dockerfile`, runs `npx prisma migrate deploy && npm run dev` (`tsx watch src/server.ts`), depends on healthy `postgres` and `redis`.
+4. **`worker`:** Same image as `backend`, command `npm run worker:dev` (`tsx watch src/workers/worker.ts`) consuming `sync-queue`, `ai-queue`, and `maintenance-queue`.
+5. **`frontend`:** Builds `./frontend/Dockerfile`, port `3000`, `NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1`.
 
 ### 3.2 Quick Local Commands
 ```bash
@@ -85,10 +84,10 @@ cp .env.example .env
 docker compose up --build -d
 
 # 3. Run database migrations & verify
-docker compose exec backend alembic upgrade head
+docker compose exec backend npx prisma migrate deploy
 
 # 4. Run backend tests
-docker compose exec backend pytest --cov=app
+docker compose exec backend npm run test:coverage
 
 # 5. Run frontend lint & typecheck
 docker compose exec frontend npm run lint && docker compose exec frontend npx tsc --noEmit
@@ -101,12 +100,12 @@ docker compose exec frontend npm run lint && docker compose exec frontend npx ts
 `.github/workflows/ci.yml` runs automatically on every `push` to `main`/`dev` and on every `pull_request`:
 1. **`backend-ci` job:**
    - Spins up `pgvector/pgvector:pg16` and `redis:7-alpine` service containers.
-   - Installs Python 3.11 dependencies.
-   - Runs `ruff check .` and `black --check .`.
-   - Runs `alembic upgrade head` against test Postgres.
-   - Runs `pytest --cov=app` (with mocked Gmail & Gemini clients).
+   - Installs Node 22 dependencies (`npm ci`).
+   - Runs `npm run lint` and `npx tsc --noEmit`.
+   - Runs `npx prisma migrate deploy` against test Postgres.
+   - Runs `npm run test:coverage` (with mocked `googleapis` & `@google/genai` clients).
 2. **`frontend-ci` job:**
-   - Installs Node 20 dependencies (`npm ci`).
+   - Installs Node 22 dependencies (`npm ci`).
    - Runs `npm run lint`, `npx tsc --noEmit`, and `npm run build`.
 3. **`e2e-smoke` job (on `main` PRs):**
    - Boots stack and runs Playwright smoke suite.
@@ -121,13 +120,13 @@ docker compose exec frontend npm run lint && docker compose exec frontend npx ts
    ```sql
    CREATE EXTENSION IF NOT EXISTS vector;
    ```
-3. Copy the pooled/direct `DATABASE_URL` (`postgresql+psycopg://...?sslmode=require`).
-4. Run migrations from local/CI against Neon: `DATABASE_URL=<neon_url> alembic upgrade head`.
+3. Copy the pooled/direct `DATABASE_URL` (`postgresql://...?sslmode=require`).
+4. Run migrations from local/CI against Neon: `DATABASE_URL=<neon_url> npx prisma migrate deploy`.
 
 ### Step 2: Upstash Redis Setup
 1. Create an Upstash Redis database in the same cloud region as Render (for low latency).
 2. Copy the TLS connection string (`rediss://default:<password>@<host>:<port>`).
-3. Ensure Celery broker/backend config sets `ssl_cert_reqs=ssl.CERT_REQUIRED` when `REDIS_URL` starts with `rediss://`.
+3. Ensure `ioredis` / BullMQ connection enables TLS options (`tls: {}`) when `REDIS_URL` starts with `rediss://`.
 
 ### Step 3: Google Cloud Console Production OAuth Setup
 1. In **Google Cloud Console → APIs & Services → Credentials**, update your Web OAuth Client:
@@ -138,12 +137,12 @@ docker compose exec frontend npm run lint && docker compose exec frontend npx ts
 ### Step 4: Render Backend & Worker Deployment
 Create two Render services connected to the GitHub repository (`rootDir: backend`):
 1. **Web Service (`email-ai-backend`):**
-   - Build Command: `pip install -r requirements.txt`
-   - Start Command: `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+   - Build Command: `npm ci && npx prisma generate && npm run build`
+   - Start Command: `npx prisma migrate deploy && npm start`
    - Health Check Path: `/api/v1/health`
 2. **Background Worker (`email-ai-worker`):**
-   - Build Command: `pip install -r requirements.txt`
-   - Start Command: `celery -A app.workers.celery_app worker -B -Q sync_queue,ai_queue,maintenance_queue --loglevel=info --concurrency=2` *(combines Beat + Worker in `-B` for cost-efficient single-worker hosting)*
+   - Build Command: `npm ci && npx prisma generate && npm run build`
+   - Start Command: `npm run worker:start`
 3. Set all production secrets (`SECRET_KEY`, `TOKEN_ENCRYPTION_KEY`, `DATABASE_URL`, `REDIS_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GEMINI_API_KEY`, `FRONTEND_URL`).
 
 ### Step 5: Vercel Frontend Deployment
@@ -152,10 +151,10 @@ Create two Render services connected to the GitHub repository (`rootDir: backend
 3. Deploy and verify `https://<your-app>.vercel.app`.
 
 ### Step 6: Post-Deployment Live Verification Checklist
-- [ ] `GET https://<render-api>/api/v1/health` returns `{"status":"ok","db":"ok","redis":"ok"}`.
+- [ ] `GET https://<render-api>/api/v1/health` returns `{"status":"ok","database":"connected","redis":"connected"}`.
 - [ ] User registration creates user + 8 default categories in Neon.
 - [ ] "Connect Gmail" OAuth flow completes cleanly and redirects back to Vercel `/inbox`.
-- [ ] Initial sync imports emails and Celery worker assigns categories, priority, tasks, and embeddings.
+- [ ] Initial sync imports emails and BullMQ worker assigns categories, priority, tasks, and embeddings.
 - [ ] Single & thread summarization returns structured summary + caches on repeat call.
 - [ ] AI Reply saves to Gmail Drafts and sends only after confirmation dialog.
 - [ ] Natural-language search returns ranked citations + grounded answer.
