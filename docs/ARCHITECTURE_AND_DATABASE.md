@@ -1,7 +1,7 @@
 # System Architecture & Database Design Specification
 
 > **Project:** AI-Powered Email Management Assistant  
-> **Scope:** End-to-end component architecture, data flows, Celery/Redis asynchronous queues, PostgreSQL + `pgvector` relational/vector schema, indexing strategy, and Alembic migration plan.
+> **Scope:** End-to-end component architecture, data flows, BullMQ/Redis asynchronous queues, PostgreSQL + `pgvector` relational/vector schema, indexing strategy, and Prisma migration plan.
 
 ---
 
@@ -10,18 +10,18 @@
 ```mermaid
 flowchart LR
     U["User (Browser)"] -->|HTTPS| FE["Next.js Frontend (Vercel)\nTypeScript · Tailwind · shadcn/ui\nZustand · TanStack Query · Recharts"]
-    FE -->|REST JSON + JWT| BE["FastAPI Backend (Render)\nPydantic · SQLAlchemy · Auth"]
+    FE -->|REST JSON + JWT| BE["Express Backend (Render)\nTypeScript · Zod · Prisma"]
 
     BE -->|Read/Write| DB[("PostgreSQL + pgvector (Neon)\nRelational Data & 768-d Embeddings")]
-    BE -->|Enqueue Jobs| RD[("Redis (Upstash)\nBroker · Cache · Rate Limit")]
-    RD -->|Consume Tasks| CW["Celery Workers (Render)\nSync · AI Pipeline · Embeddings · Rollups"]
+    BE -->|Enqueue Jobs| RD[("Redis (Upstash)\nBullMQ Broker · Cache · Rate Limit")]
+    RD -->|Consume Jobs| CW["BullMQ Workers (Render)\nSync · AI Pipeline · Embeddings · Rollups"]
     CW -->|Read/Write| DB
 
-    BE -->|OAuth 2.0 / Send / Drafts / Trash| GMAIL["Google Gmail API\n& OAuth 2.0"]
+    BE -->|OAuth 2.0 / Send / Drafts / Trash| GMAIL["Google Gmail API\n& OAuth 2.0 (googleapis)"]
     CW -->|Fetch / History Sync| GMAIL
     GMAIL -.->|Optional Push Notification| BE
 
-    BE -->|Sync/On-Demand AI| GEMINI["Google Gemini API\n(via LangChain)\nLLM + text-embedding-004"]
+    BE -->|Sync/On-Demand AI| GEMINI["Google Gemini API\n(@google/genai · LangChain.js)\nLLM + gemini-embedding-001"]
     CW -->|Background AI & Embeddings| GEMINI
 ```
 
@@ -30,10 +30,10 @@ flowchart LR
 |---|---|---|
 | **Presentation Layer** | Next.js (App Router, TypeScript), Tailwind CSS, `shadcn/ui`, Recharts | Responsive 3-pane inbox, AI summary/reply panels, task board, semantic search Q&A, smart cleanup preview, analytics charts |
 | **Client State & Caching** | Zustand, TanStack Query | Server-state caching/invalidation, optimistic read/task updates, UI panel state, multi-select cleanup state |
-| **API Gateway & Logic** | Python 3.11+, FastAPI, Pydantic v2 | JWT authentication, RBAC/ownership enforcement, OAuth flow, synchronous endpoints (search, confirmed send, confirmed trash), job dispatch |
-| **Background Orchestration** | Celery + Celery Beat + Redis | Non-blocking initial backfill, 5-minute incremental Gmail `historyId` sync, AI classification/task extraction/embedding, nightly analytics rollup |
+| **API Gateway & Logic** | Node.js 22+, Express, TypeScript, Zod, Prisma | JWT authentication, RBAC/ownership enforcement, OAuth flow, synchronous endpoints (search, confirmed send, confirmed trash), job dispatch |
+| **Background Orchestration** | BullMQ + ioredis (Redis) | Non-blocking initial backfill, 5-minute incremental Gmail `historyId` sync, AI classification/task extraction/embedding, nightly analytics rollup |
 | **Data & Vector Persistence** | PostgreSQL 16 + `pgvector` (Neon) | ACID transactional storage for accounts, emails, categories, summaries, replies, tasks, analytics + HNSW cosine similarity search |
-| **External Integrations** | Gmail API, Google OAuth 2.0, Google Cloud Pub/Sub (optional), Gemini API, Hugging Face (optional) | Secure mailbox access/modification, LLM reasoning, structured extraction, vector embeddings |
+| **External Integrations** | Gmail API (`googleapis`), Google OAuth 2.0, Google Cloud Pub/Sub (optional), Gemini API (`@google/genai`) | Secure mailbox access/modification, LLM reasoning, structured extraction, vector embeddings |
 
 ---
 
@@ -45,7 +45,7 @@ flowchart LR
 sequenceDiagram
     actor User
     participant FE as Next.js Frontend
-    participant BE as FastAPI Backend
+    participant BE as Express Backend
     participant Redis as Redis Cache
     participant Google as Google OAuth 2.0
     participant DB as PostgreSQL
@@ -60,9 +60,9 @@ sequenceDiagram
     BE->>Redis: Verify & consume state -> user_id
     BE->>Google: Exchange code for access_token + refresh_token
     BE->>Google: Fetch user's Gmail email address
-    BE->>BE: Encrypt tokens with Fernet (AES-128-CBC + HMAC)
+    BE->>BE: Encrypt tokens with AES-256-GCM (Node crypto)
     BE->>DB: Upsert ConnectedAccounts
-    BE->>Redis: Enqueue sync_mailbox_task(account_id, initial=true)
+    BE->>Redis: Enqueue syncMailbox job (account_id, initial=true)
     BE-->>FE: Redirect to /inbox?gmail=connected
 ```
 
@@ -70,13 +70,13 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant Beat as Celery Beat / Webhook / User
-    participant Worker as Celery Worker
+    participant Scheduler as BullMQ Scheduler / Webhook / User
+    participant Worker as BullMQ Worker
     participant Gmail as Gmail API
     participant DB as PostgreSQL + pgvector
     participant Gemini as Gemini API
 
-    Beat->>Worker: Trigger sync_mailbox_task(account_id)
+    Scheduler->>Worker: Trigger syncMailbox(account_id)
     Worker->>DB: Load ConnectedAccounts + decrypt tokens
     alt Access token expired or < 5 min left
         Worker->>Gmail: Refresh OAuth access token
@@ -108,13 +108,13 @@ sequenceDiagram
 sequenceDiagram
     actor User
     participant FE as Next.js (/search)
-    participant BE as FastAPI Backend
+    participant BE as Express Backend
     participant Gemini as Gemini API
     participant DB as PostgreSQL (pgvector)
 
     User->>FE: Enter NL query ("What did my manager say about the project?")
     FE->>BE: POST /api/v1/search/ask { query, filters }
-    BE->>Gemini: Generate query embedding (text-embedding-004)
+    BE->>Gemini: Generate query embedding (gemini-embedding-001, 768-d)
     Gemini-->>BE: 768-d float vector
     BE->>DB: Cosine similarity search (<=>) scoped by user_id + optional filters (Top 6)
     DB-->>BE: Ranked matching Emails + snippets + similarity scores
@@ -152,6 +152,7 @@ erDiagram
         varchar name
         varchar email UK
         varchar password_hash
+        boolean is_verified
         boolean is_active
         timestamptz created_at
         timestamptz updated_at
@@ -278,6 +279,7 @@ Stores registered application users.
 | `name` | `VARCHAR(120)` | `NOT NULL` | Display name used in AI reply sign-offs |
 | `email` | `VARCHAR(255)` | `NOT NULL UNIQUE` | Normalized lowercase login email |
 | `password_hash` | `VARCHAR(255)` | `NULLABLE` | Argon2id hash (nullable if future Google Sign-In added) |
+| `is_verified` | `BOOLEAN` | `NOT NULL DEFAULT false` | True after 6-digit email OTP verification (enforced in Week 13) |
 | `is_active` | `BOOLEAN` | `NOT NULL DEFAULT true` | Account activation flag |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | Account creation time |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | Auto-updated on profile change |
@@ -290,8 +292,8 @@ Stores OAuth 2.0 Gmail connections and encrypted tokens.
 | `user_id` | `UUID` | `NOT NULL REFERENCES users(user_id) ON DELETE CASCADE` | Owning user |
 | `provider` | `VARCHAR(30)` | `NOT NULL DEFAULT 'gmail'` | Extensible for future providers |
 | `google_account_email` | `VARCHAR(255)` | `NOT NULL` | Connected Gmail address |
-| `encrypted_access_token` | `TEXT` | `NOT NULL` | Fernet-encrypted OAuth access token |
-| `encrypted_refresh_token` | `TEXT` | `NOT NULL` | Fernet-encrypted OAuth refresh token |
+| `encrypted_access_token` | `TEXT` | `NOT NULL` | AES-256-GCM encrypted OAuth access token (`iv:tag:ciphertext`) |
+| `encrypted_refresh_token` | `TEXT` | `NOT NULL` | AES-256-GCM encrypted OAuth refresh token (`iv:tag:ciphertext`) |
 | `token_expiry` | `TIMESTAMPTZ` | `NOT NULL` | Access token expiration UTC timestamp |
 | `granted_scopes` | `TEXT` | `NOT NULL` | Space-delimited scopes approved by user |
 | `last_history_id` | `VARCHAR(64)` | `NULLABLE` | Gmail `historyId` cursor for incremental sync |
@@ -326,7 +328,7 @@ Stores synced email metadata, sanitized content, AI flags, and semantic embeddin
 | `is_suspicious` | `BOOLEAN` | `NOT NULL DEFAULT false` | Phishing/spoof alert flag |
 | `suspicious_reason` | `TEXT` | `NULLABLE` | Human-readable warning reason |
 | `ai_processed_at` | `TIMESTAMPTZ` | `NULLABLE` | Null until AI classification runs |
-| `embedding` | `VECTOR(768)` | `NULLABLE` | `pgvector` embedding (`text-embedding-004`) |
+| `embedding` | `VECTOR(768)` | `NULLABLE` | `pgvector` embedding (`gemini-embedding-001`, 768-d) |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | DB insert timestamp |
 
 *Constraints & Indexes:*
@@ -447,22 +449,22 @@ Records every Smart Inbox Cleanup action (moving emails to Trash) for auditabili
 
 ---
 
-## 4. Celery & Redis Architecture
+## 4. BullMQ & Redis Architecture
 
-### 4.1 Queues & Task Routing
-Using separate logical queues prevents large backfill jobs from starving interactive user actions:
-- `sync_queue`: `sync_mailbox_task`, `incremental_sync_all_accounts_task`
-- `ai_queue`: `process_email_ai_task` (classification + task extraction), `embed_email_task`, `backfill_embeddings_task`
-- `maintenance_queue`: `rollup_daily_analytics_task`, `cleanup_expired_oauth_states_task`
+### 4.1 Queues & Job Routing
+Using separate logical BullMQ queues prevents large backfill jobs from starving interactive user actions:
+- `sync-queue`: `syncMailbox`, `incrementalSyncAllAccounts`
+- `ai-queue`: `processEmailAi` (classification + task extraction), `embedEmail`, `backfillEmbeddings`
+- `maintenance-queue`: `rollupDailyAnalytics`, `cleanupExpiredOauthStates`
 
-### 4.2 Celery Beat Periodic Schedule
-| Task | Schedule | Description |
+### 4.2 BullMQ Repeatable Job Schedule
+| Job Name | Schedule | Description |
 |---|---|---|
-| `incremental_sync_all_accounts_task` | Every 5 minutes | Polls `users.history.list` for active connected accounts |
-| `rollup_daily_analytics_task` | Every 1 hour & 00:05 UTC | Refreshes `email_analytics` daily rollups |
-| `refresh_expiring_tokens_task` | Every 30 minutes | Proactively refreshes OAuth tokens expiring soon for active syncs |
+| `incrementalSyncAllAccounts` | Every 5 minutes (`*/5 * * * *`) | Polls `users.history.list` for active connected accounts |
+| `rollupDailyAnalytics` | Every 1 hour & `5 0 * * *` UTC | Refreshes `email_analytics` daily rollups |
+| `refreshExpiringTokens` | Every 30 minutes | Proactively refreshes OAuth tokens expiring soon for active syncs |
 
 ### 4.3 Idempotency & Failure Handling
-- **Idempotency:** Email ingestion uses `INSERT ... ON CONFLICT (account_id, gmail_message_id) DO UPDATE`. AI classification skips emails where `email_categories.is_manual = true`.
-- **Retries:** Transient HTTP 429 / 503 errors from Gmail or Gemini use Celery `autoretry_for` with exponential backoff (`retry_backoff=True`, `max_retries=4`, `retry_jitter=True`).
-- **Dead-letter visibility:** Exhausted task failures mark `sync_status='error'` (for sync) or log sanitized error codes without crashing the worker.
+- **Idempotency:** Email ingestion uses `INSERT ... ON CONFLICT (account_id, gmail_message_id) DO UPDATE` (via Prisma `upsert` or parameterized SQL). AI classification skips emails where `email_categories.is_manual = true`.
+- **Retries:** Transient HTTP 429 / 503 errors from Gmail or Gemini use BullMQ `attempts: 4` with `backoff: { type: 'exponential', delay: 2000 }`.
+- **Dead-letter visibility:** Exhausted job failures (`failed` event listener) mark `sync_status='error'` (for sync) or log sanitized error codes without crashing the Node worker process.

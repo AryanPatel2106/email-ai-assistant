@@ -1,12 +1,12 @@
 # REST API & Frontend UI Specification
 
 > **Project:** AI-Powered Email Management Assistant  
-> **Backend Base Path:** `/api/v1` (FastAPI + Pydantic v2)  
+> **Backend Base Path:** `/api/v1` (Node.js + Express + TypeScript + Zod)  
 > **Frontend Framework:** Next.js App Router (TypeScript) + Tailwind CSS + `shadcn/ui` + Zustand + TanStack Query + Recharts
 
 ---
 
-## Part A: FastAPI REST API Specification
+## Part A: Express REST API Specification
 
 ### Common Conventions
 - **Authentication:** Bearer JWT (`Authorization: Bearer <access_token>`) on all protected routes; HTTP-only refresh cookie or `/auth/refresh` endpoint for rotation.
@@ -37,7 +37,7 @@
 | Method | Endpoint | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/health` | Public | Verifies API liveness, PostgreSQL connectivity, and Redis ping |
-| `GET` | `/jobs/{task_id}` | JWT | Returns Celery background task state (`PENDING`, `STARTED`, `SUCCESS`, `FAILURE`) and progress |
+| `GET` | `/jobs/{task_id}` | JWT | Returns BullMQ background job state (`waiting`, `active`, `completed`, `failed`) and progress |
 
 ---
 
@@ -48,18 +48,20 @@
 | `POST` | `/auth/login` | Public | `{ email, password }` | Validates Argon2 hash, returns `{ user, access_token }` + sets refresh cookie (`200`) |
 | `POST` | `/auth/refresh` | Cookie | Refresh cookie | Issues new short-lived access token (`200`) |
 | `POST` | `/auth/logout` | JWT | — | Clears refresh cookie / revokes token (`204`) |
-| `GET` | `/auth/me` | JWT | — | Returns current user profile & connected Gmail status (`200`) |
+| `GET` | `/auth/me` | JWT | — | Returns current user profile (`is_verified` included) & connected Gmail accounts (`200`) |
+| `POST` | `/auth/resend-verification` | JWT | — | *(Week 13)* Generates 6-digit OTP in Redis (10-min TTL) and emails verification code (`200`) |
+| `POST` | `/auth/verify-email` | JWT | `{ otp: string }` | *(Week 13)* Validates 6-digit OTP and marks `users.is_verified = true` (`200`) |
 
 ---
 
-### 3. Gmail OAuth & Sync (`/gmail`) — Module 1
+### 3. Gmail OAuth & Sync (`/gmail`) — Module 1 (Multi-Gmail Ready)
 | Method | Endpoint | Auth | Request / Params | Response / Notes |
 |---|---|---|---|---|
 | `GET` | `/gmail/oauth/url` | JWT | — | Generates Google OAuth 2.0 URL with Redis-backed `state` (`{ auth_url }`) |
-| `GET` | `/gmail/oauth/callback` | State | `?code=...&state=...` | Exchanges code, encrypts tokens, upserts `ConnectedAccounts`, triggers initial sync, redirects to frontend |
-| `GET` | `/gmail/status` | JWT | — | Returns `{ connected, google_account_email, sync_status, last_synced_at, total_synced }` |
-| `POST` | `/gmail/sync` | JWT | `{ mode?: "incremental" \| "initial" }` | Enqueues `sync_mailbox_task`, returns `{ job_id, status: "queued" }` (`202`) |
-| `POST` | `/gmail/disconnect` | JWT | `{ wipe_synced_data?: boolean }` | Revokes Google token (best-effort), deletes `ConnectedAccounts` row (`200`) |
+| `GET` | `/gmail/oauth/callback` | State | `?code=...&state=...` | Exchanges code, encrypts tokens, upserts `ConnectedAccounts` (supports multiple Gmail accounts per user), triggers initial sync, redirects to frontend |
+| `GET` | `/gmail/status` | JWT | — | Returns `{ connected: boolean, accounts: [{ account_id, google_account_email, sync_status, last_synced_at, total_synced }] }` |
+| `POST` | `/gmail/sync` | JWT | `{ account_id?: uuid, mode?: "incremental" \| "initial" }` | Enqueues `syncMailbox` BullMQ job for specified account (or all linked accounts if omitted) (`202`) |
+| `POST` | `/gmail/disconnect` | JWT | `{ account_id: uuid, wipe_synced_data?: boolean }` | Revokes Google token (best-effort), deletes specified `ConnectedAccounts` row (`200`) |
 | `POST` | `/gmail/webhook` | Pub/Sub | Google Cloud Pub/Sub push payload | *(Optional)* Decodes `emailAddress` + `historyId`, verifies token, queues incremental sync (`204`) |
 
 ---
@@ -67,12 +69,12 @@
 ### 4. Emails & Direct Messaging (`/emails`) — Module 1 & 2
 | Method | Endpoint | Auth | Request / Query Params | Response / Notes |
 |---|---|---|---|---|
-| `GET` | `/emails` | JWT | `page`, `page_size`, `category_id`, `priority`, `is_read`, `is_suspicious`, `q` (keyword), `sort_by=received_at` | Paginated emails joined with assigned category & task count |
-| `GET` | `/emails/{email_id}` | JWT | — | Full email details (`body_text`, `body_html_sanitized`), category, summary (if cached), extracted tasks, and sibling messages in same `gmail_thread_id` |
+| `GET` | `/emails` | JWT | `page`, `page_size`, `account_id?`, `category_id`, `priority`, `is_read`, `is_suspicious`, `q` (keyword), `sort_by=received_at` | Paginated unified inbox (or filtered to one `account_id`) joined with assigned category & task count |
+| `GET` | `/emails/{email_id}` | JWT | — | Full email details (`body_text`, `body_html_sanitized`), `account_id`, category, summary (if cached), extracted tasks, and sibling messages in same `gmail_thread_id` |
 | `PATCH` | `/emails/{email_id}/read` | JWT | `{ is_read: boolean }` | Updates Gmail `UNREAD` label via `messages.modify` and local DB |
 | `PATCH` | `/emails/{email_id}/category` | JWT | `{ category_id: uuid }` | Manual category override (`is_manual=true`, `confidence_score=1.0`) |
-| `POST` | `/emails/send` | JWT | `{ to, subject, body, thread_id?, in_reply_to?, confirmed: true }` | Compose & send fresh email via Gmail API (requires `confirmed=true`) |
-| `POST` | `/emails/drafts` | JWT | `{ to, subject, body, thread_id? }` | Save composed email as Gmail Draft (`users.drafts.create`) |
+| `POST` | `/emails/send` | JWT | `{ account_id?, to, subject, body, thread_id?, in_reply_to?, confirmed: true }` | Compose & send fresh email via specified Gmail account (requires `confirmed=true`) |
+| `POST` | `/emails/drafts` | JWT | `{ account_id?, to, subject, body, thread_id? }` | Save composed email as Gmail Draft (`users.drafts.create`) |
 
 ---
 
@@ -224,7 +226,7 @@ DashboardLayout
 - **TanStack Query (Server State):**
   - Query keys: `['emails', filters]`, `['email', emailId]`, `['categories']`, `['summary', scope, id]`, `['tasks', filters]`, `['reminders']`, `['analytics', range]`, `['gmail-status']`.
   - Mutations automatically invalidate dependent keys (e.g., `useTrashCleanupMutation` invalidates `['emails']`, `['categories']`, and `['analytics']`).
-  - Active sync jobs poll `['job', jobId]` every 2 seconds until `SUCCESS`/`FAILURE`, then invalidate `['emails']` and `['categories']`.
+  - Active sync jobs poll `['job', jobId]` every 2 seconds until `completed`/`failed`, then invalidate `['emails']` and `['categories']`.
 - **Zustand (Client UI State):**
   - `authStore`: in-memory access token, user summary, logout action.
   - `uiStore`: active `selectedEmailId`, `activeCategoryFilter`, `priorityFilter`, `sidebarCollapsed`, `summaryScope` (`single` | `thread`).
