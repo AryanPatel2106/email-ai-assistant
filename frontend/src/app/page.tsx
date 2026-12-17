@@ -1,13 +1,13 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-// useQuery is a hook that is used to fetch data from an API and cache it.
 import { CheckCircle2, Mail, RefreshCw, XCircle } from "lucide-react";
-// lucide-react provides icons
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { apiFetch } from "@/lib/api";
+import { useAuthStore } from "@/stores/authStore";
 
 type HealthResponse = {
   status: string;
@@ -17,9 +17,11 @@ type HealthResponse = {
 };
 
 export default function HomePage() {
+  const user = useAuthStore((state) => state.user);
+
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["health"],  // names used to cache data
-    queryFn: () => apiFetch<HealthResponse>("/health"),  // function to fetch data
+    queryKey: ["health"],
+    queryFn: () => apiFetch<HealthResponse>("/health"),
   });
 
   return (
@@ -33,7 +35,7 @@ export default function HomePage() {
             </CardTitle>
           </div>
           <p className="text-sm text-[#6B7280]">
-            Frontend skeleton connected to your Express + PostgreSQL + Redis stack.
+            AI-Powered Email Management Assistant
           </p>
         </CardHeader>
 
@@ -77,6 +79,32 @@ export default function HomePage() {
             <RefreshCw className="h-4 w-4" />
             Recheck Connection
           </Button>
+
+          <div className="flex gap-2">
+            {user ? (
+              <Link
+                href="/inbox"
+                className="inline-flex h-10 flex-1 items-center justify-center rounded-md bg-[#111827] px-4 text-sm font-medium text-white hover:bg-[#1F2937]"
+              >
+                Open Inbox
+              </Link>
+            ) : (
+              <>
+                <Link
+                  href="/login"
+                  className="inline-flex h-10 flex-1 items-center justify-center rounded-md bg-[#111827] px-4 text-sm font-medium text-white hover:bg-[#1F2937]"
+                >
+                  Sign In
+                </Link>
+                <Link
+                  href="/register"
+                  className="inline-flex h-10 flex-1 items-center justify-center rounded-md border border-[#E5E7EB] bg-white px-4 text-sm font-medium text-[#111827] hover:bg-[#F3F4F6]"
+                >
+                  Register
+                </Link>
+              </>
+            )}
+          </div>
         </CardContent>
       </Card>
     </main>

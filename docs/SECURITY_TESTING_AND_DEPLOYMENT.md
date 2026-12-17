@@ -13,7 +13,7 @@ Because the application accesses private email accounts via Google OAuth 2.0, se
 |---|---|---|
 | **Google OAuth 2.0 & Least-Privilege Scopes** | Request only `openid`, `email`, `profile`, `gmail.readonly`, `gmail.modify`, `gmail.compose`. Never request `https://mail.google.com/` (permanent delete). Validate Redis-backed `state` nonce on callback to block CSRF. | OAuth callback test rejects missing/expired `state` (`400`) |
 | **OAuth Token Encryption at Rest** | Encrypt `access_token` and `refresh_token` using Node `crypto` AES-256-GCM (`TOKEN_ENCRYPTION_KEY`) with random 12-byte IV & auth tag (`iv:tag:ciphertext`) before writing to `connected_accounts`. | DB inspection shows encrypted `iv:tag:ciphertext`, never raw `ya29.`/`1//` tokens |
-| **App Authentication & Session Security** | Hash user passwords with Argon2id (`argon2`). Issue short-lived JWT access tokens (`jsonwebtoken`, 15–30 min) + `HttpOnly; Secure; SameSite=Lax` refresh cookies. | Protected endpoints return `401` on expired/tampered JWT |
+| **App Authentication & Session Security** | Hash user passwords with Argon2id (`argon2`). Issue short-lived JWT access tokens (`jsonwebtoken`, 15–30 min) + `HttpOnly; Secure; SameSite=Lax` refresh cookies. Enforce 6-digit Redis OTP email ownership verification (`is_verified`) in Week 13 before production rollout. | Protected endpoints return `401` on expired/tampered JWT; OTP test verifies expiry & single-use |
 | **Per-User Authorization (IDOR Prevention)** | Every Prisma/SQL query (`emails`, `categories`, `tasks`, `ai_replies`, `summaries`, `cleanup`) joins `connected_accounts` or filters strictly by `user_id == req.user.userId`. | User B attempting `GET /emails/{user_a_email_id}` receives `404`/`403` |
 | **Transport & Web Hardening** | Enforce HTTPS in production; configure strict `cors` allowlist (`FRONTEND_URL` only); attach `helmet` security headers (`nosniff`, `DENY`, `Referrer-Policy`). | Security headers check in CI / smoke test |
 | **HTML & XSS Sanitization** | Sanitize all `body_html` server-side via `sanitize-html` (strip `<script>`, `<iframe>`, `<object>`, `on*` event handlers, `javascript:` URIs) and render inside an isolated container in React. | XSS payload `<img src=x onerror=alert(1)>` stripped before storage & render |
@@ -37,7 +37,7 @@ backend/tests/
 │   ├── promptSanitizer.test.ts  # Delimiter escaping & zero-width char stripping
 │   └── dateParsing.test.ts      # Relative deadline normalization
 ├── integration/
-│   ├── auth.test.ts             # Register (seeds 8 categories), login, refresh, /me
+│   ├── auth.test.ts             # Register (seeds 8 categories), login, refresh, /me, 6-digit OTP verify (Week 13)
 │   ├── gmailSync.test.ts        # Mocked googleapis initial sync, historyId sync, 404 fallback, token refresh
 │   ├── categories.test.ts       # Custom category CRUD, system delete block, manual override lock
 │   ├── aiWorkflows.test.ts      # Mocked Gemini: classify, summarize cache hit/miss, reply confirmation gate, task extract

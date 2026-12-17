@@ -152,6 +152,7 @@ erDiagram
         varchar name
         varchar email UK
         varchar password_hash
+        boolean is_verified
         boolean is_active
         timestamptz created_at
         timestamptz updated_at
@@ -278,6 +279,7 @@ Stores registered application users.
 | `name` | `VARCHAR(120)` | `NOT NULL` | Display name used in AI reply sign-offs |
 | `email` | `VARCHAR(255)` | `NOT NULL UNIQUE` | Normalized lowercase login email |
 | `password_hash` | `VARCHAR(255)` | `NULLABLE` | Argon2id hash (nullable if future Google Sign-In added) |
+| `is_verified` | `BOOLEAN` | `NOT NULL DEFAULT false` | True after 6-digit email OTP verification (enforced in Week 13) |
 | `is_active` | `BOOLEAN` | `NOT NULL DEFAULT true` | Account activation flag |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | Account creation time |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | Auto-updated on profile change |

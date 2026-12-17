@@ -1,4 +1,7 @@
 import request from "supertest";
+// request from supertest allows you to send HTTP requests to your Express 
+// backend during testing and check the responses without 
+// manually using Postman or a browser.
 import { afterAll, describe, expect, it } from "vitest";
 // afterAll is a function that runs after all tests are completed.
 // describe is a function that groups tests together.
