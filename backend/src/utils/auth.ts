@@ -35,7 +35,7 @@ export function verifyJwt(token: string) {
       return null;
     }
     return decoded as JwtPayload;
-  } catch (err) {
+  } catch {
     return null;
   }
 }

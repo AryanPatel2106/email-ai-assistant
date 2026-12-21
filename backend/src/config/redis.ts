@@ -19,7 +19,7 @@ export async function checkRedisConnection() {
   try {
     const reply = await redis.ping();
     return reply === "PONG";
-  } catch (err) {
+  } catch {
     logger.warn("Redis connection failed");
     return false;
   }

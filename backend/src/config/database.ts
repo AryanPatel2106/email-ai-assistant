@@ -15,7 +15,7 @@ export async function checkDatabaseConnection() {
   try {
     await pool.query("SELECT 1");
     return true;
-  } catch (err) {
+  } catch {
     logger.warn("Database connection failed");
     return false;
   }

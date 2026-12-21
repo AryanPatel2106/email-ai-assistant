@@ -5,6 +5,7 @@ import helmet from "helmet";
 import { env } from "./config/env.js";
 import { authRouter } from "./routes/auth.route.js";
 import { healthRouter } from "./routes/health.route.js";
+import { jobsRouter } from "./routes/jobs.route.js";
 
 export const app = express();
 
@@ -20,3 +21,4 @@ app.use(cookieParser());
 
 app.use(env.API_V1_PREFIX, healthRouter);
 app.use(env.API_V1_PREFIX, authRouter);
+app.use(env.API_V1_PREFIX, jobsRouter);
