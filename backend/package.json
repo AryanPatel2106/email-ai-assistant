@@ -6,8 +6,10 @@
   "main": "index.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "worker:dev": "tsx watch src/workers/worker.ts",
     "build": "tsc",
     "start": "node dist/server.js",
+    "worker:start": "node dist/workers/worker.js",
     "test": "vitest run",
     "lint": "eslint src"
   },
@@ -17,6 +19,7 @@
   "dependencies": {
     "@prisma/client": "^7.10.1",
     "argon2": "^0.45.3",
+    "bullmq": "^6.7.15",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
@@ -28,6 +31,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/cookie-parser": "^1.4.10",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
@@ -39,7 +43,8 @@
     "prisma": "^8.0.0-rc.43",
     "supertest": "^7.3.2",
     "tsx": "^4.23.16",
-    "typescript": "^7.0.2",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
     "vitest": "^5.1.2"
   }
 }
